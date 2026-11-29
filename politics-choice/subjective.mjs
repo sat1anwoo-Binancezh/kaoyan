@@ -19,6 +19,7 @@ let current, layout, toastTimer, positionTimer;
 let reading = true;
 let originalExcerpts = [];
 let imageURLs = [];
+let excerptLines, excerptTextRequest;
 
 function toast(message, undo) {
   clearTimeout(toastTimer);
@@ -60,7 +61,17 @@ async function refreshOriginalExcerpts() {
     originalExcerpts = await loadImages();
     if (reader === readers.objective) {
       updateCount();
-      if (!reading) renderNotes();
+      if (!reading && originalExcerpts.length && !excerptLines) {
+        excerptTextRequest ??= fetch('./objective-excerpt-lines.json?v=1')
+          .then(response => {
+            if (!response.ok) throw new Error('Transcription unavailable');
+            return response.json();
+          })
+          .then(lines => { excerptLines = lines; })
+          .catch(() => { excerptTextRequest = undefined; });
+        await excerptTextRequest;
+      }
+      if (reader === readers.objective && !reading) renderNotes();
     }
   } catch {
     if (reader === readers.objective) toast('无法读取原图摘录，请重试。');
@@ -147,6 +158,30 @@ function restoreExcerpts(excerpts) {
   toast('已撤销');
 }
 
+function originalTranscript(item) {
+  const rows = excerptLines?.[item.page - 1]?.slice(item.first, item.last + 1);
+  if (rows?.length !== item.last - item.first + 1) return null;
+  const transcript = document.createElement('div');
+  transcript.className = 'excerpt-transcript';
+  let paragraph;
+  for (const [kind, parts] of rows) {
+    if (!paragraph || kind !== 'continue' || paragraph.tagName !== 'P') {
+      const tag = {heading: 'h3', subheading: 'h4'}[kind] ?? 'p';
+      paragraph = transcript.appendChild(document.createElement(tag));
+    }
+    for (const [color, text] of parts) {
+      if (color === 'black') paragraph.append(text);
+      else {
+        const strong = document.createElement('strong');
+        strong.className = color === 'blue' ? 'blue choice-answer' : 'source-ref';
+        strong.textContent = text;
+        paragraph.append(strong);
+      }
+    }
+  }
+  return transcript;
+}
+
 function renderNotes() {
   const list = $('notebook');
   clearNoteImages();
@@ -167,7 +202,7 @@ function renderNotes() {
     actions.className = 'actions';
     const label = document.createElement('span');
     label.textContent = original
-      ? '原图摘录'
+      ? '选择题押题宝典'
       : `${documents.get(item.document).name} · ${labelFor(item.document, item.start)}`;
     const back = document.createElement(original ? 'a' : 'button');
     back.textContent = '回到原文';
@@ -209,7 +244,17 @@ function renderNotes() {
       zoom.rel = 'noopener';
       zoom.title = '打开原图';
       zoom.append(image);
-      clip.append(zoom);
+      const transcript = originalTranscript(item);
+      if (transcript) {
+        const source = document.createElement('details');
+        source.className = 'excerpt-source';
+        const summary = document.createElement('summary');
+        summary.textContent = '核对原图';
+        source.append(summary, zoom);
+        clip.append(transcript, source);
+      } else {
+        clip.append(zoom);
+      }
     } else {
       const mark = document.createElement('mark');
       mark.textContent = documents.get(item.document).text.slice(item.start, item.end);
