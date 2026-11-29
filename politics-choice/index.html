@@ -12,8 +12,7 @@
   main{max-width:1000px;margin:auto;padding:0 14px 70px}.tip,.source{font-size:13px;color:#536171}.paper,.excerpt{background:white;border:1px solid #dbe1e7;border-radius:9px;margin:14px 0;padding:clamp(14px,3vw,30px)}
   .clip{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;margin:12px 0}.excerpt .actions{font-size:13px;color:#536171}.excerpt input{width:100%}
   .clip img{display:block;max-width:100%;height:auto}
-  .excerpt-transcript :is(p,h3,h4){margin:0 0 8px}
-  .excerpt-transcript :last-child{margin-bottom:0}
+  .excerpt-question{margin:0 0 8px;font-weight:700}
   .excerpt-source{margin-top:8px;font-size:12px;color:#536171}
   .excerpt-source summary{cursor:pointer}
   .excerpt-source img{margin-top:8px}
@@ -42,7 +41,7 @@
   @media(max-width:600px){header{padding:9px 10px;gap:8px}h1{font-size:18px}button,select,a.link{padding:5px 7px}main{padding-inline:8px}}
   @media print{header,#reading,#toast,.actions,input,dialog{display:none!important}body,main{background:white;padding:0}.excerpt{break-inside:avoid;border:0;padding:0}#notebook{display:block!important}}
 
-  .source-choice{margin:0;line-height:1.85}.source-choice .source-ref,.excerpt-transcript .source-ref{background:#fdeada;padding:1px 3px;border-radius:2px;font-variant-numeric:tabular-nums}
+  .source-choice{margin:0;line-height:1.85}.source-choice .source-ref{background:#fdeada;padding:1px 3px;border-radius:2px;font-variant-numeric:tabular-nums}
   .source-choice mark.source-ref.collected{background:#ffe36b}.choice-answer{font-weight:600;text-decoration:underline;text-underline-offset:2px}
   .source-page{display:inline-block;margin:0 0 10px;color:#596e82;font-size:11px;text-decoration:none;user-select:none}
   .source-page:hover{text-decoration:underline}
@@ -63,7 +62,7 @@
     <button id="openBookmarks">我的书签 <span id="bookmarkCount">0</span></button>
   </div>
   <div class="toolbar" id="noteTools" hidden>
-    <button id="export">导出备份</button><button id="import">导入备份</button><button id="print">打印 / 保存PDF</button><a class="link objective-only" href="./objective-pdf.html?view=notes">旧原图摘录</a>
+    <button id="exportExcerpts" class="objective-only">导出摘录</button><button id="export">导出备份</button><button id="import">导入备份</button><button id="print">打印 / 保存PDF</button><a class="link objective-only" href="./objective-pdf.html?view=notes">旧原图摘录</a>
   </div>
 </header>
 <main>
@@ -79,5 +78,5 @@
 </dialog>
 <input id="importFile" type="file" accept=".json,application/json" hidden>
 <div id="toast" role="status" hidden></div>
-<script type="module" src="./subjective.mjs?v=8"></script>
+<script type="module" src="./subjective.mjs?v=9"></script>
 </html>

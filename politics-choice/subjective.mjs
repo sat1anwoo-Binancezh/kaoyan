@@ -1,5 +1,6 @@
 import {createLayout} from './subjective-text.mjs?v=5';
-import {exportImageBackup, isImageBackup, loadImages, mergeImages, readImageBackup, removeImage, updateImageNote} from './original-excerpts.mjs?v=1';
+import {exportImageBackup, isImageBackup, loadImages, mergeImages, readImageBackup} from './original-excerpts.mjs?v=1';
+import {excerptText, groupQuestions, indexQuestions, questionRanges} from './objective-notebook.mjs?v=1';
 
 const $ = id => document.getElementById(id);
 const body = $('body');
@@ -12,14 +13,14 @@ const initialReader = document.documentElement.dataset.reader === 'objective' ? 
 const requestedReader = () => tabs && location.hash === '#subjective' ? readers.subjective : initialReader;
 const readerData = new Map();
 let reader = initialReader;
-const emptyState = () => ({excerpts: [], bookmarks: [], positions: {}, document: reader.firstId, order: 'original', allPosition: null});
+const emptyState = () => ({excerpts: [], bookmarks: [], positions: {}, document: reader.firstId, order: 'original', allPosition: null, convertedOriginals: []});
 let state = emptyState();
 let documents = new Map();
 let current, layout, toastTimer, positionTimer;
 let reading = true;
-let originalExcerpts = [];
+let questions = new Map(), originalSources = new Map();
 let imageURLs = [];
-let excerptLines, excerptTextRequest;
+let clipAnchorsRequest;
 
 function toast(message, undo) {
   clearTimeout(toastTimer);
@@ -47,7 +48,7 @@ function save(next = state) {
 }
 
 function updateCount() {
-  $('count').textContent = state.excerpts.length + (reader === readers.objective ? originalExcerpts.length : 0);
+  $('count').textContent = reader === readers.objective ? groupQuestions(questions, state.excerpts).length : state.excerpts.length;
   $('bookmarkCount').textContent = state.bookmarks.length;
 }
 
@@ -58,33 +59,22 @@ function clearNoteImages() {
 
 async function refreshOriginalExcerpts() {
   try {
-    originalExcerpts = await loadImages();
-    if (reader === readers.objective) {
-      updateCount();
-      if (!reading && originalExcerpts.length && !excerptLines) {
-        excerptTextRequest ??= fetch('./objective-excerpt-lines.json?v=1')
-          .then(response => {
-            if (!response.ok) throw new Error('Transcription unavailable');
-            return response.json();
-          })
-          .then(lines => { excerptLines = lines; })
-          .catch(() => { excerptTextRequest = undefined; });
-        await excerptTextRequest;
-      }
-      if (reader === readers.objective && !reading) renderNotes();
-    }
+    const records = await loadImages();
+    if (reader !== readers.objective || !records.length) return;
+    clipAnchorsRequest ??= fetch('./objective-clip-anchors.json?v=1').then(response => {
+      if (!response.ok) throw new Error('Clip anchors unavailable');
+      return response.json();
+    }).catch(error => {
+      clipAnchorsRequest = undefined;
+      throw error;
+    });
+    const anchors = await clipAnchorsRequest;
+    if (reader !== readers.objective) return;
+    convertOriginalExcerpts(records, anchors);
+    renderText();
+    if (!reading) renderNotes();
   } catch {
     if (reader === readers.objective) toast('无法读取原图摘录，请重试。');
-  }
-}
-
-async function changeOriginalExcerpts(change, message, undo) {
-  try {
-    await change();
-    await refreshOriginalExcerpts();
-    if (reader === readers.objective && message) toast(message, undo);
-  } catch {
-    if (reader === readers.objective) toast('无法保存原图摘录，请重试。');
   }
 }
 
@@ -98,7 +88,8 @@ function selectionRanges() {
   if (!current || !reading || !selection?.rangeCount || selection.isCollapsed) return [];
   const range = selection.getRangeAt(0);
   if (!body.contains(range.startContainer) || !body.contains(range.endContainer)) return [];
-  return layout.selectedRanges(range);
+  const ranges = layout.selectedRanges(range);
+  return reader === readers.objective ? ranges.flatMap(item => questionRanges(questions, item)) : ranges;
 }
 
 function labelFor(documentId, start) {
@@ -109,7 +100,7 @@ function labelFor(documentId, start) {
 
 const hasText = (documentId, start, end) => end > start && documents.get(documentId).text.slice(start, end).trim() !== '';
 const excerptId = (documentId, start, end) => `${documentId}-${start}-${end}`;
-function applyRange(before, {document: documentId, start, end}) {
+function applyRange(before, {document: documentId, start, end}, original) {
   const overlapping = before.filter(item => item.document === documentId && item.start < end && item.end > start).sort((a, b) => a.start - b.start);
   const gaps = [];
   let cursor = start;
@@ -124,7 +115,9 @@ function applyRange(before, {document: documentId, start, end}) {
   });
   let next;
   if (gaps.length) {
-    next = [...before, ...gaps.map(([a, b]) => create(a, b))];
+    next = [...before, ...gaps.map(([a, b]) => create(a, b, original))];
+  } else if (original) {
+    next = before;
   } else {
     next = before.filter(item => !overlapping.includes(item));
     for (const item of overlapping) {
@@ -133,6 +126,43 @@ function applyRange(before, {document: documentId, start, end}) {
     }
   }
   return {excerpts: next, added: gaps.length > 0};
+}
+
+function convertOriginalExcerpts(records, anchors) {
+  originalSources = new Map();
+  const converted = new Set(state.convertedOriginals);
+  let excerpts = state.excerpts;
+  for (const record of records) {
+    const key = `${record.id}:${record.created}`;
+    const groups = new Map();
+    for (const [document, start, end] of (anchors[record.page - 1]?.slice(record.first, record.last + 1) ?? []).flat()) {
+      for (const range of questionRanges(questions, {document, start, end})) {
+        const {id} = range.question;
+        if (!groups.has(id)) groups.set(id, []);
+        groups.get(id).push(range);
+      }
+    }
+    for (const [id, ranges] of groups) {
+      if (!originalSources.has(id)) originalSources.set(id, []);
+      originalSources.get(id).push(record);
+      if (converted.has(key)) continue;
+      const includesAnswer = ranges.some(range => range.end > range.question.answer);
+      for (const range of ranges) {
+        const start = includesAnswer ? Math.max(range.start, range.question.answer) : range.start;
+        if (start >= range.end) continue;
+        excerpts = applyRange(excerpts, {...range, start}, record).excerpts;
+      }
+      const question = ranges[0].question;
+      if (record.note && !excerpts.some(item => item.document === question.document && item.start < question.end && item.end > question.start && item.note === record.note)) {
+        const entry = excerpts.find(item => item.document === question.document && item.start < question.end && item.end > question.start);
+        if (entry) excerpts = excerpts.map(item => item === entry
+          ? {...item, note: [item.note, record.note].filter(Boolean).join('；')}
+          : item);
+      }
+    }
+    converted.add(key);
+  }
+  if (converted.size !== state.convertedOriginals.length) save({...state, excerpts, convertedOriginals: [...converted]});
 }
 
 function toggleSelection(ranges = selectionRanges()) {
@@ -158,35 +188,31 @@ function restoreExcerpts(excerpts) {
   toast('已撤销');
 }
 
-function originalTranscript(item) {
-  const rows = excerptLines?.[item.page - 1]?.slice(item.first, item.last + 1);
-  if (rows?.length !== item.last - item.first + 1) return null;
-  const transcript = document.createElement('div');
-  transcript.className = 'excerpt-transcript';
-  let paragraph;
-  for (const [kind, parts] of rows) {
-    if (!paragraph || kind !== 'continue' || paragraph.tagName !== 'P') {
-      const tag = {heading: 'h3', subheading: 'h4'}[kind] ?? 'p';
-      paragraph = transcript.appendChild(document.createElement(tag));
-    }
-    for (const [color, text] of parts) {
-      if (color === 'black') paragraph.append(text);
-      else {
-        const strong = document.createElement('strong');
-        strong.className = color === 'blue' ? 'blue choice-answer' : 'source-ref';
-        strong.textContent = text;
-        paragraph.append(strong);
-      }
-    }
+function appendOriginalSources(card, records) {
+  const sources = document.createElement('details');
+  sources.className = 'excerpt-source';
+  const summary = document.createElement('summary');
+  summary.textContent = '核对原图';
+  sources.append(summary);
+  for (const record of records) {
+    const image = document.createElement('img');
+    image.alt = '客观题原图摘录';
+    image.loading = 'lazy';
+    image.src = URL.createObjectURL(record.blob);
+    imageURLs.push(image.src);
+    sources.append(image);
   }
-  return transcript;
+  card.append(sources);
 }
 
 function renderNotes() {
   const list = $('notebook');
   clearNoteImages();
   list.replaceChildren();
-  const entries = reader === readers.objective ? [...state.excerpts, ...originalExcerpts] : state.excerpts;
+  const objective = reader === readers.objective;
+  const entries = objective
+    ? groupQuestions(questions, state.excerpts)
+    : [...state.excerpts].sort((a, b) => b.created - a.created || a.start - b.start);
   if (!entries.length) {
     const empty = document.createElement('p');
     empty.className = 'empty';
@@ -194,37 +220,23 @@ function renderNotes() {
     list.append(empty);
     return;
   }
-  for (const item of [...entries].sort((a, b) => b.created - a.created || (a.start ?? 0) - (b.start ?? 0))) {
-    const original = item.blob instanceof Blob;
+  for (const item of entries) {
+    const ranges = item.ranges ?? [item];
+    const ids = new Set(ranges.map(range => range.id));
     const card = document.createElement('article');
     card.className = 'excerpt';
     const actions = document.createElement('div');
     actions.className = 'actions';
     const label = document.createElement('span');
-    label.textContent = original
-      ? '选择题押题宝典'
-      : `${documents.get(item.document).name} · ${labelFor(item.document, item.start)}`;
-    const back = document.createElement(original ? 'a' : 'button');
+    label.textContent = `${documents.get(item.document).name} · ${labelFor(item.document, item.start)}`;
+    const back = document.createElement('button');
     back.textContent = '回到原文';
-    if (original) {
-      back.className = 'link';
-      back.href = `./objective-pdf.html?page=${item.page}`;
-      back.target = '_blank';
-      back.rel = 'noopener';
-    } else {
-      back.onclick = () => openDocument(item.document, item.start);
-    }
+    back.onclick = () => openDocument(item.document, item.start);
     const remove = document.createElement('button');
     remove.textContent = '移出积累本';
     remove.onclick = () => {
-      if (original) {
-        return changeOriginalExcerpts(
-          () => removeImage(item.id), '已移出积累本',
-          () => changeOriginalExcerpts(() => mergeImages([item]), '已撤销')
-        );
-      }
       const before = state.excerpts;
-      if (!save({...state, excerpts: before.filter(entry => entry.id !== item.id)})) return;
+      if (!save({...state, excerpts: before.filter(entry => !ids.has(entry.id))})) return;
       updateCount();
       renderNotes();
       toast('已移出积累本', () => restoreExcerpts(before));
@@ -232,48 +244,26 @@ function renderNotes() {
     actions.append(label, back, remove);
     const clip = document.createElement('div');
     clip.className = 'clip';
-    if (original) {
-      const image = document.createElement('img');
-      image.alt = '客观题原图摘录';
-      image.loading = 'lazy';
-      image.src = URL.createObjectURL(item.blob);
-      imageURLs.push(image.src);
-      const zoom = document.createElement('a');
-      zoom.href = image.src;
-      zoom.target = '_blank';
-      zoom.rel = 'noopener';
-      zoom.title = '打开原图';
-      zoom.append(image);
-      const transcript = originalTranscript(item);
-      if (transcript) {
-        const source = document.createElement('details');
-        source.className = 'excerpt-source';
-        const summary = document.createElement('summary');
-        summary.textContent = '核对原图';
-        source.append(summary, zoom);
-        clip.append(transcript, source);
-      } else {
-        clip.append(zoom);
-      }
-    } else {
-      const mark = document.createElement('mark');
-      mark.textContent = documents.get(item.document).text.slice(item.start, item.end);
-      clip.append(mark);
+    const mark = document.createElement('mark');
+    if (objective) {
+      const title = document.createElement('p');
+      title.className = 'excerpt-question';
+      title.textContent = item.title;
+      clip.append(title);
     }
+    mark.textContent = objective ? excerptText(item) : documents.get(item.document).text.slice(item.start, item.end);
+    clip.append(mark);
     const note = document.createElement('input');
     note.placeholder = '自己的备注（可选）';
     note.setAttribute('aria-label', '摘录备注');
-    note.value = item.note || '';
-    note.onchange = () => {
-      if (original) {
-        updateImageNote(item.id, note.value)
-          .then(() => { item.note = note.value; })
-          .catch(() => { if (reader === readers.objective) toast('无法保存备注，请重试。'); });
-      } else {
-        save({...state, excerpts: state.excerpts.map(entry => entry.id === item.id ? {...entry, note: note.value} : entry)});
-      }
-    };
-    card.append(actions, clip, note);
+    note.value = [...new Set(ranges.map(range => range.note).filter(Boolean))].join('；');
+    note.onchange = () => save({...state, excerpts: state.excerpts.map(entry => ids.has(entry.id)
+      ? {...entry, note: entry.id === ranges[0].id ? note.value : ''}
+      : entry)});
+    card.append(actions, clip);
+    const sources = objective && originalSources.get(item.id);
+    if (sources?.length) appendOriginalSources(clip, sources);
+    card.append(note);
     list.append(card);
   }
 }
@@ -369,10 +359,12 @@ function validOffset(id, value) {
 
 function validate(data) {
   if (!data || !Array.isArray(data.excerpts) || !Array.isArray(data.bookmarks)) throw new Error('Invalid backup');
-  const excerpts = data.excerpts.map(item => {
+  const excerpts = data.excerpts.flatMap(item => {
     if (!validOffset(item.document, item.start) || !validOffset(item.document, item.end) || !hasText(item.document, item.start, item.end) || typeof item.note !== 'string') throw new Error('Invalid excerpt');
     const {document, start, end, note} = item;
-    return {id: excerptId(document, start, end), document, start, end, note, created: Number.isFinite(item.created) ? item.created : Date.now()};
+    const range = {document, start, end};
+    const ranges = reader === readers.objective ? questionRanges(questions, range) : [range];
+    return ranges.map(({start, end}) => ({id: excerptId(document, start, end), document, start, end, note, created: Number.isFinite(item.created) ? item.created : Date.now()}));
   });
   const bookmarks = data.bookmarks.map(item => {
     const {id, document, offset, label} = item;
@@ -382,7 +374,8 @@ function validate(data) {
   const positions = Object.fromEntries(Object.entries(data.positions || {}).filter(([id, value]) => validOffset(id, value)));
   const order = ['original', 'subject-frequency', 'all-frequency'].includes(data.order) ? data.order : 'original';
   const allPosition = data.allPosition && validOffset(data.allPosition.document, data.allPosition.offset) ? data.allPosition : null;
-  return {excerpts, bookmarks, positions, order, allPosition, document: documents.has(data.document) ? data.document : reader.firstId};
+  const convertedOriginals = Array.isArray(data.convertedOriginals) ? data.convertedOriginals.filter(key => typeof key === 'string') : [];
+  return {excerpts, bookmarks, positions, order, allPosition, convertedOriginals, document: documents.has(data.document) ? data.document : reader.firstId};
 }
 
 $('toggleSelection').onmousedown = event => event.preventDefault();
@@ -425,17 +418,28 @@ $('addBookmark').onclick = () => {
 $('openBookmarks').onclick = () => { renderBookmarks(); $('bookmarkDialog').showModal(); };
 $('closeBookmarks').onclick = () => $('bookmarkDialog').close();
 $('print').onclick = () => window.print();
+function downloadText(text, filename, type) {
+  const url = URL.createObjectURL(new Blob([text], {type}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+$('exportExcerpts')?.addEventListener('click', () => {
+  const groups = groupQuestions(questions, state.excerpts);
+  if (!groups.length) return toast('积累本还没有摘录。');
+  const markdown = groups.map(item => `${item.title}\n\n${excerptText(item)}`).join('\n\n---\n\n');
+  downloadText(markdown + '\n', '客观题积累本.md', 'text/markdown;charset=utf-8');
+});
+
 $('export').onclick = async () => {
   const source = reader;
   const data = {version: 1, book: source.backup, ...state};
   try {
     if (source === readers.objective) data.original = await exportImageBackup();
-    const url = URL.createObjectURL(new Blob([JSON.stringify(data)], {type: 'application/json'}));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `政治${source.name}积累本备份.json`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadText(JSON.stringify(data), `政治${source.name}积累本备份.json`, 'application/json');
   } catch {
     if (reader === source) toast('无法导出备份，请重试。');
   }
@@ -453,6 +457,9 @@ $('importFile').onchange = async event => {
     if (objective && isImageBackup(data)) {
       const images = await readImageBackup(data);
       await mergeImages(images);
+      if (reader !== importReader) return;
+      const reimported = new Set(images.map(record => `${record.id}:${record.created}`));
+      if (!save({...state, convertedOriginals: state.convertedOriginals.filter(key => !reimported.has(key))})) return;
       await refreshOriginalExcerpts();
       if (reader === importReader) toast(`已合并导入 ${images.length} 条原图摘录`);
       return;
@@ -461,11 +468,13 @@ $('importFile').onchange = async event => {
     const imported = validate(data);
     if (objective && data.original) {
       await mergeImages(await readImageBackup(data.original));
-      await refreshOriginalExcerpts();
       if (reader !== importReader) return;
     }
     const merge = (a, b) => [...new Map([...a, ...b].map(item => [item.id, item])).values()];
-    if (save({...state, excerpts: merge(state.excerpts, imported.excerpts), bookmarks: merge(state.bookmarks, imported.bookmarks), positions: {...state.positions, ...imported.positions}})) {
+    const convertedOriginals = [...new Set([...state.convertedOriginals, ...imported.convertedOriginals])];
+    if (save({...state, excerpts: merge(state.excerpts, imported.excerpts), bookmarks: merge(state.bookmarks, imported.bookmarks), positions: {...state.positions, ...imported.positions}, convertedOriginals})) {
+      if (objective && data.original) await refreshOriginalExcerpts();
+      if (reader !== importReader) return;
       renderText(); renderNotes(); toast('已合并导入积累与书签');
     }
   } catch {
@@ -505,6 +514,8 @@ async function switchReader() {
     reader = next;
     current = null;
     documents = new Map(data.map(doc => [doc.id, doc]));
+    questions = reader === readers.objective ? indexQuestions(documents) : new Map();
+    originalSources = new Map();
     layout = createLayout(body, documents);
     state = emptyState();
     try {
