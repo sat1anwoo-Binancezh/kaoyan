@@ -1,7 +1,6 @@
-import {createLayout} from './subjective-text.mjs?v=6';
+import {createLayout} from './subjective-text.mjs?v=7';
 import {exportImageBackup, isImageBackup, loadImages, mergeImages, readImageBackup} from './original-excerpts.mjs?v=1';
-import {excerptText, groupQuestions, indexQuestions, questionRanges} from './objective-notebook.mjs?v=1';
-import {attachLineDrag} from './line-drag.mjs?v=1';
+import {excerptText, groupQuestions, indexQuestions, indexTemplateQuestions, questionRanges} from './objective-notebook.mjs?v=2';
 
 const $ = id => document.getElementById(id);
 const body = $('body');
@@ -19,15 +18,9 @@ let state = emptyState();
 let documents = new Map();
 let current, layout, toastTimer, positionTimer;
 let reading = true;
-let questions = new Map(), originalSources = new Map();
+let questions = new Map(), templateQuestions = new Map(), originalSources = new Map();
 let imageURLs = [];
 let clipAnchorsRequest;
-const lineDragMode = $('lineDragMode');
-const cancelLineDrag = attachLineDrag(
-  body, lineDragMode, $('lineDragHint'),
-  y => reading && layout?.lineAt(y),
-  range => toggleSelection(rangesFromDOM(range), true)
-);
 
 function toast(message, undo) {
   clearTimeout(toastTimer);
@@ -86,8 +79,20 @@ async function refreshOriginalExcerpts() {
 }
 
 function renderText() {
-  cancelLineDrag();
-  layout?.highlight(state.excerpts);
+  const collected = new Set();
+  const excerpts = [...state.excerpts];
+  if (reader === readers.objective) {
+    for (const question of groupQuestions(questions, state.excerpts)) collected.add(question.id);
+  } else {
+    for (const item of state.excerpts) {
+      if (item.sourceQuestion === undefined) continue;
+      const question = templateQuestions.get(item.document)?.find(question => question.start === item.sourceQuestion);
+      if (!question) continue;
+      collected.add(question.id);
+      excerpts.push({document: item.document, start: question.answer, end: question.answerEnd});
+    }
+  }
+  layout?.highlight(excerpts, collected);
   updateCount();
 }
 
@@ -177,25 +182,61 @@ function convertOriginalExcerpts(records, anchors) {
   if (converted.size !== state.convertedOriginals.length) save({...state, excerpts, convertedOriginals: [...converted]});
 }
 
-function toggleSelection(ranges = selectionRanges(), wholeLines = false) {
+function toggleSelection(ranges = selectionRanges()) {
   if (!ranges.length) return toast('请先框选正文。');
   const before = state.excerpts;
   let excerpts = before;
   let added = false;
   for (const range of ranges) {
-    const result = applyRange(excerpts, range, wholeLines ? {} : undefined);
+    const result = applyRange(excerpts, range);
     excerpts = result.excerpts;
     added ||= result.added;
-  }
-  if (wholeLines && !added) {
-    for (const range of ranges) excerpts = applyRange(excerpts, range).excerpts;
   }
   if (!save({...state, excerpts})) return;
   window.getSelection().removeAllRanges();
   renderText();
-  const selection = wholeLines ? '整行' : '选中文字';
-  toast(added ? `已收录${selection}` : `已取消${selection}摘录`, () => restoreExcerpts(before));
+  toast(added ? '已收录选中文字' : '已取消选中文字的摘录', () => restoreExcerpts(before));
 }
+
+body.addEventListener('click', event => {
+  const button = event.target.closest('button.question-source');
+  if (!button || !reading) return;
+  const documentId = button.dataset.document;
+  const start = Number(button.dataset.questionStart);
+  const objective = reader === readers.objective;
+  const question = (objective ? questions : templateQuestions).get(documentId)?.find(item => item.start === start);
+  if (!question) return;
+  const before = state.excerpts;
+  const selected = objective
+    ? before.some(item => item.document === documentId && item.start < question.end && item.end > question.body)
+    : before.some(item => item.document === documentId && item.sourceQuestion === start);
+  let excerpts;
+  if (objective) {
+    const range = {document: documentId, start: question.body, end: question.end};
+    if (selected) {
+      excerpts = before.flatMap(item => {
+        if (item.document !== documentId || item.end <= question.body || item.start >= question.end) return [item];
+        return [[item.start, question.body], [question.end, item.end]]
+          .filter(([start, end]) => start < end)
+          .map(([start, end]) => ({...item, id: excerptId(documentId, start, end), start, end}));
+      });
+    } else {
+      const answerStart = question.answer < question.end ? question.answer : question.body;
+      excerpts = applyRange(before, {...range, start: answerStart}, {}).excerpts;
+    }
+  } else if (selected) {
+    excerpts = before.filter(item => item.document !== documentId || item.sourceQuestion !== start);
+  } else {
+    const id = excerptId(documentId, question.body, question.end);
+    const existing = before.find(item => item.id === id);
+    const entry = {id, document: documentId, start: question.body, end: question.end,
+      sourceQuestion: start, note: existing?.note ?? '', created: Date.now()};
+    excerpts = [...before.filter(item => item.id !== id), entry];
+  }
+  if (!save({...state, excerpts})) return;
+  renderText();
+  toast(selected ? '已取消整题收录' : '已收录整题', () => restoreExcerpts(before));
+});
 
 function restoreExcerpts(excerpts) {
   if (!save({...state, excerpts})) return;
@@ -261,13 +302,18 @@ function renderNotes() {
     const clip = document.createElement('div');
     clip.className = 'clip';
     const mark = document.createElement('mark');
-    if (objective) {
+    const template = !objective && item.sourceQuestion !== undefined
+      ? templateQuestions.get(item.document)?.find(question => question.start === item.sourceQuestion)
+      : null;
+    if (objective || template) {
       const title = document.createElement('p');
       title.className = 'excerpt-question';
-      title.textContent = item.title;
+      title.textContent = objective ? item.title : template.title;
       clip.append(title);
     }
-    mark.textContent = objective ? excerptText(item) : documents.get(item.document).text.slice(item.start, item.end);
+    mark.textContent = objective ? excerptText(item)
+      : template ? template.text.slice(template.answer, template.answerEnd)
+      : documents.get(item.document).text.slice(item.start, item.end);
     clip.append(mark);
     const note = document.createElement('input');
     note.placeholder = '自己的备注（可选）';
@@ -310,7 +356,6 @@ function rememberPosition() {
 }
 
 function showReading(on) {
-  if (!on) cancelLineDrag();
   reading = on;
   $('reading').hidden = !on;
   $('notebook').hidden = on;
@@ -319,7 +364,6 @@ function showReading(on) {
   $('order').hidden = !on;
   $('resume').hidden = !on;
   $('addBookmark').hidden = !on;
-  if (lineDragMode) lineDragMode.hidden = !on;
   $('bookTab').classList.toggle('active', on);
   $('notesTab').classList.toggle('active', !on);
   $('bookTab').setAttribute('aria-pressed', String(on));
@@ -328,7 +372,6 @@ function showReading(on) {
 
 function openDocument(id, offset, order = state.order) {
   if (!documents.has(id)) return;
-  cancelLineDrag();
   if (current && (current.id !== id || state.order !== order)) rememberPosition();
   current = documents.get(id);
   showReading(true);
@@ -383,7 +426,12 @@ function validate(data) {
     const {document, start, end, note} = item;
     const range = {document, start, end};
     const ranges = reader === readers.objective ? questionRanges(questions, range) : [range];
-    return ranges.map(({start, end}) => ({id: excerptId(document, start, end), document, start, end, note, created: Number.isFinite(item.created) ? item.created : Date.now()}));
+    return ranges.map(({start, end}) => {
+      const record = {id: excerptId(document, start, end), document, start, end, note, created: Number.isFinite(item.created) ? item.created : Date.now()};
+      if (reader === readers.subjective && templateQuestions.get(document)?.some(question =>
+        question.start === item.sourceQuestion && question.body === start && question.end === end)) record.sourceQuestion = item.sourceQuestion;
+      return record;
+    });
   });
   const bookmarks = data.bookmarks.map(item => {
     const {id, document, offset, label} = item;
@@ -534,6 +582,7 @@ async function switchReader() {
     current = null;
     documents = new Map(data.map(doc => [doc.id, doc]));
     questions = reader === readers.objective ? indexQuestions(documents) : new Map();
+    templateQuestions = reader === readers.subjective ? indexTemplateQuestions(documents) : new Map();
     originalSources = new Map();
     layout = createLayout(body, documents);
     state = emptyState();

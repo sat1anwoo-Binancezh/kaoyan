@@ -11,6 +11,21 @@ export function indexQuestions(documents) {
   ]));
 }
 
+export function indexTemplateQuestions(documents) {
+  return new Map([...documents].map(([id, doc]) => [id, doc.topics.flatMap(topic => {
+    const blocks = doc.blocks.slice(topic.first, topic.last);
+    const rows = blocks.filter(([kind]) => kind === 'question');
+    const lastQuestion = rows.at(-1);
+    if (!lastQuestion) return [];
+    const answer = blocks.find(([, start]) => start > lastQuestion[2])?.[1] ?? lastQuestion[2];
+    const answerEnd = blocks.at(-1)[2];
+    return rows.map(([, start, end, , , body]) => ({
+      id: `${id}-${start}`, document: id, start, body, end, answer, answerEnd,
+      title: doc.text.slice(body, end), text: doc.text
+    }));
+  })]));
+}
+
 export function questionRanges(questions, range) {
   return (questions.get(range.document) ?? []).flatMap(question => {
     const start = Math.max(range.start, question.body);

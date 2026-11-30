@@ -1,13 +1,27 @@
 export function createLayout(root, documents) {
   let displayed = [];
+  let sourceButtons = [];
+
+  function sourceButton(parent, doc, start, end) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'question-source source-ref';
+    button.dataset.questionStart = start;
+    button.dataset.document = doc.id;
+    button.setAttribute('aria-pressed', 'false');
+    button.title = '收录整题，再次点击取消';
+    button.textContent = doc.text.slice(start, end);
+    sourceButtons.push({button, id: `${doc.id}-${start}`});
+    parent.append(button);
+  }
 
   function content(parent, doc, start, end, styles) {
-    displayed.push({node: parent, doc, start, end, styles});
+    displayed.push({node: parent, doc, start, end, styles, highlighted: null});
   }
 
   function paint({node, doc, start, end, styles}, excerpts) {
     const boundaries = new Set([start, end]);
-    const applicable = excerpts.filter(item => item.start < end && item.end > start);
+    const applicable = excerpts;
     for (const [a, b] of [...styles, ...applicable.map(item => [item.start, item.end])]) {
       if (a > start && a < end) boundaries.add(a);
       if (b > start && b < end) boundaries.add(b);
@@ -45,14 +59,22 @@ export function createLayout(root, documents) {
         const row = tableBody.insertRow();
         const code = row.insertCell(), text = row.insertCell();
         code.className = 'question-id';
-        content(code, doc, left, codeEnd, styles);
+        sourceButton(code, doc, left, codeEnd);
         content(text, doc, questionStart, right, styles);
       } else {
         tableBody = null;
         const tag = {title: 'h2', topic: 'h3', section: 'h4'}[kind] ?? 'p';
         const node = document.createElement(tag);
         node.className = `source-${kind}`;
-        content(node, doc, left, right, styles);
+        const reference = kind === 'choice' && styles.find(([, , style]) => style === 'source-ref');
+        if (reference) {
+          sourceButton(node, doc, left, reference[1]);
+          const text = document.createElement('span');
+          node.append(text);
+          content(text, doc, reference[1], right, styles);
+        } else {
+          content(node, doc, left, right, styles);
+        }
         parent.append(node);
         if (kind === 'choice') {
           const source = document.createElement('a');
@@ -73,6 +95,7 @@ export function createLayout(root, documents) {
     const topics = scope.flatMap(item => item.topics.map(topic => ({doc: item, ...topic})));
     if (order !== 'original') topics.sort((a,b) => b.frequency-a.frequency);
     displayed = [];
+    sourceButtons = [];
     const fragment = document.createDocumentFragment();
     if (order !== 'all-frequency') appendBlocks(fragment, doc, 0, doc.topics[0].first);
     for (const topic of topics) {
@@ -92,9 +115,19 @@ export function createLayout(root, documents) {
     root.replaceChildren(fragment);
   }
 
-  function highlight(excerpts) {
+  function highlight(excerpts, collected = new Set()) {
     const byDocument = new Map([...documents.keys()].map(id => [id, excerpts.filter(item => item.document === id)]));
-    for (const entry of displayed) paint(entry, byDocument.get(entry.doc.id));
+    for (const entry of displayed) {
+      const applicable = byDocument.get(entry.doc.id).filter(item => item.start < entry.end && item.end > entry.start);
+      const key = applicable.map(item => `${item.start}-${item.end}`).join(',');
+      if (entry.highlighted === key) continue;
+      paint(entry, applicable);
+      entry.highlighted = key;
+    }
+    for (const {button, id} of sourceButtons) {
+      const pressed = String(collected.has(id));
+      if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+    }
   }
 
   function relativeOffset(element, node, offset) {
@@ -126,71 +159,6 @@ export function createLayout(root, documents) {
     return result.filter(item => item.start < item.end);
   }
 
-  function center(rect) {
-    return (rect.top + rect.bottom) / 2;
-  }
-
-  function lineEdge(text, y, end, range) {
-    let low = 0, high = text.length;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      range.setStart(text, middle);
-      range.setEnd(text, middle + 1);
-      const glyphY = center(range.getBoundingClientRect());
-      if (glyphY < y - 2 || (end && glyphY <= y + 2)) low = middle + 1;
-      else high = middle;
-    }
-    return low;
-  }
-
-  function closestLine(node, y) {
-    const range = document.createRange();
-    const row = node.closest('tr');
-    if (row) {
-      const rect = row.getBoundingClientRect();
-      range.selectNodeContents(row);
-      return {range, distance: Math.max(rect.top - y, y - rect.bottom, 0)};
-    }
-
-    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-    const fragments = [];
-    let text, lineY, distance = Infinity;
-    while ((text = walker.nextNode())) {
-      if (!text.length) continue;
-      range.selectNodeContents(text);
-      const centers = [...range.getClientRects()].filter(rect => rect.height && rect.width).map(center);
-      if (centers.length) fragments.push({text, centers});
-      for (const candidate of centers) {
-        if (Math.abs(candidate - y) < distance) {
-          lineY = candidate;
-          distance = Math.abs(candidate - y);
-        }
-      }
-    }
-    if (lineY === undefined) return null;
-    const onLine = fragments.filter(({centers}) => centers.some(value => Math.abs(value - lineY) <= 2));
-    const first = onLine[0], last = onLine.at(-1);
-    const left = first.centers.length === 1 ? 0 : lineEdge(first.text, lineY, false, range);
-    const right = last.centers.length === 1 ? last.text.length : lineEdge(last.text, lineY, true, range);
-    range.setStart(first.text, left);
-    range.setEnd(last.text, right);
-    return range.collapsed ? null : {range, distance};
-  }
-
-  function lineAt(y) {
-    let low = 0, high = displayed.length;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (displayed[middle].node.getBoundingClientRect().bottom < y) low = middle + 1;
-      else high = middle;
-    }
-    const next = displayed[low] && closestLine(displayed[low].node, y);
-    if (next?.distance === 0) return next.range;
-    const previous = low > 0 && closestLine(displayed[low - 1].node, y);
-    if (previous && (!next || previous.distance < next.distance)) return previous.range;
-    return next?.range ?? null;
-  }
-
   function at(screenY) {
     const entry = displayed.find(item => item.node.getBoundingClientRect().bottom > screenY) ?? displayed.at(-1);
     if (!entry) return null;
@@ -205,5 +173,5 @@ export function createLayout(root, documents) {
     return true;
   }
 
-  return {show, highlight, selectedRanges, lineAt, at, jump};
+  return {show, highlight, selectedRanges, at, jump};
 }

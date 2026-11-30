@@ -30,8 +30,6 @@
   .source-highlight{background:#ffeeb9}.collected{background:#ffe36b}
   .blue{color:#215e99}.red{color:#c00000}.orange{color:#e97132}.bold{font-weight:700}
   #body{user-select:text;overflow-wrap:anywhere;cursor:text}
-  #body.line-drag{cursor:crosshair;touch-action:none}
-  ::highlight(line-drag-preview){background:#ffec93}
   mark{background:#ffe36b;color:inherit}.empty{padding:50px 10px;text-align:center;color:#65717e}
   dialog{width:520px;max-width:94vw;max-height:80vh;border:1px solid #c9d1dc;border-radius:10px;padding:16px}.bookmark-row{margin:10px 0}.bookmark-row input{flex:1;min-width:90px}.spacer{flex:1}
   #toast{position:fixed;z-index:3;bottom:22px;left:50%;transform:translateX(-50%);background:#173f37;color:white;padding:8px 13px;border-radius:8px;max-width:94vw}#toast button{margin-left:8px}
@@ -43,7 +41,10 @@
   @media(max-width:600px){header{padding:9px 10px;gap:8px}h1{font-size:18px}button,select,a.link{padding:5px 7px}main{padding-inline:8px}}
   @media print{header,#reading,#toast,.actions,input,dialog{display:none!important}body,main{background:white;padding:0}.excerpt{break-inside:avoid;border:0;padding:0}#notebook{display:block!important}}
 
-  .source-choice{margin:0;line-height:1.85}.source-choice .source-ref{background:#fdeada;padding:1px 3px;border-radius:2px;font-variant-numeric:tabular-nums}
+  .source-choice{margin:0;line-height:1.85}
+  .question-source{font:inherit;line-height:inherit;background:#fdeada;color:inherit;border:1px solid transparent;border-radius:3px;padding:0 3px;font-variant-numeric:tabular-nums;user-select:none}
+  .question-source:hover{border-color:#9b794b}
+  .question-source[aria-pressed=true]{background:#ffe36b;border-color:#c6a52c}
   .source-choice mark.source-ref.collected{background:#ffe36b}.choice-answer{font-weight:600;text-decoration:underline;text-underline-offset:2px}
   .source-page{display:inline-block;margin:0 0 10px;color:#596e82;font-size:11px;text-decoration:none;user-select:none}
   .source-page:hover{text-decoration:underline}
@@ -57,7 +58,6 @@
   <div class="toolbar">
     <button id="bookTab" class="active" aria-pressed="true">原文</button>
     <button id="notesTab" aria-pressed="false">积累本 <span id="count">0</span></button>
-    <button id="lineDragMode" type="button" aria-pressed="false">整行拖选</button>
     <select id="subjects" aria-label="跳转科目"></select>
     <select id="order" aria-label="考频排序"><option value="original">原版顺序</option><option value="subject-frequency">本科考频降序</option><option value="all-frequency">全科考频降序</option></select>
     <button id="resume">继续阅读</button>
@@ -70,7 +70,7 @@
 </header>
 <main>
   <section id="reading">
-    <p class="tip">框选正文后按 <kbd>R</kbd> 收录或取消。 <button id="toggleSelection" type="button">收录 / 取消选中文字</button><span class="objective-only"> · <a href="./objective-pdf.html">小松学长《选择题押题宝典》原图</a></span><span id="lineDragHint" hidden> · 按住正文上下拖，松手收录整行。再拖过已收录的整行可取消。</span></p>
+    <p class="tip">点题源标签收录整题，再点取消。框选文字按 <kbd>R</kbd> 也可收录。 <button id="toggleSelection" type="button">收录 / 取消选中文字</button><span class="objective-only"> · <a href="./objective-pdf.html">小松学长《选择题押题宝典》原图</a></span></p>
     <article class="paper"><h2 id="title">正在载入题目…</h2><div id="body"></div></article>
   </section>
   <section id="notebook" hidden aria-label="客观题积累本"></section>
@@ -81,5 +81,5 @@
 </dialog>
 <input id="importFile" type="file" accept=".json,application/json" hidden>
 <div id="toast" role="status" hidden></div>
-<script type="module" src="./subjective.mjs?v=10"></script>
+<script type="module" src="./subjective.mjs?v=11"></script>
 </html>
