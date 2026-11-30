@@ -126,6 +126,71 @@ export function createLayout(root, documents) {
     return result.filter(item => item.start < item.end);
   }
 
+  function center(rect) {
+    return (rect.top + rect.bottom) / 2;
+  }
+
+  function lineEdge(text, y, end, range) {
+    let low = 0, high = text.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      range.setStart(text, middle);
+      range.setEnd(text, middle + 1);
+      const glyphY = center(range.getBoundingClientRect());
+      if (glyphY < y - 2 || (end && glyphY <= y + 2)) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  }
+
+  function closestLine(node, y) {
+    const range = document.createRange();
+    const row = node.closest('tr');
+    if (row) {
+      const rect = row.getBoundingClientRect();
+      range.selectNodeContents(row);
+      return {range, distance: Math.max(rect.top - y, y - rect.bottom, 0)};
+    }
+
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    const fragments = [];
+    let text, lineY, distance = Infinity;
+    while ((text = walker.nextNode())) {
+      if (!text.length) continue;
+      range.selectNodeContents(text);
+      const centers = [...range.getClientRects()].filter(rect => rect.height && rect.width).map(center);
+      if (centers.length) fragments.push({text, centers});
+      for (const candidate of centers) {
+        if (Math.abs(candidate - y) < distance) {
+          lineY = candidate;
+          distance = Math.abs(candidate - y);
+        }
+      }
+    }
+    if (lineY === undefined) return null;
+    const onLine = fragments.filter(({centers}) => centers.some(value => Math.abs(value - lineY) <= 2));
+    const first = onLine[0], last = onLine.at(-1);
+    const left = first.centers.length === 1 ? 0 : lineEdge(first.text, lineY, false, range);
+    const right = last.centers.length === 1 ? last.text.length : lineEdge(last.text, lineY, true, range);
+    range.setStart(first.text, left);
+    range.setEnd(last.text, right);
+    return range.collapsed ? null : {range, distance};
+  }
+
+  function lineAt(y) {
+    let low = 0, high = displayed.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (displayed[middle].node.getBoundingClientRect().bottom < y) low = middle + 1;
+      else high = middle;
+    }
+    const next = displayed[low] && closestLine(displayed[low].node, y);
+    if (next?.distance === 0) return next.range;
+    const previous = low > 0 && closestLine(displayed[low - 1].node, y);
+    if (previous && (!next || previous.distance < next.distance)) return previous.range;
+    return next?.range ?? null;
+  }
+
   function at(screenY) {
     const entry = displayed.find(item => item.node.getBoundingClientRect().bottom > screenY) ?? displayed.at(-1);
     if (!entry) return null;
@@ -140,5 +205,5 @@ export function createLayout(root, documents) {
     return true;
   }
 
-  return {show, highlight, selectedRanges, at, jump};
+  return {show, highlight, selectedRanges, lineAt, at, jump};
 }

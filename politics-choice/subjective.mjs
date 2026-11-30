@@ -1,6 +1,7 @@
-import {createLayout} from './subjective-text.mjs?v=5';
+import {createLayout} from './subjective-text.mjs?v=6';
 import {exportImageBackup, isImageBackup, loadImages, mergeImages, readImageBackup} from './original-excerpts.mjs?v=1';
 import {excerptText, groupQuestions, indexQuestions, questionRanges} from './objective-notebook.mjs?v=1';
+import {attachLineDrag} from './line-drag.mjs?v=1';
 
 const $ = id => document.getElementById(id);
 const body = $('body');
@@ -21,6 +22,12 @@ let reading = true;
 let questions = new Map(), originalSources = new Map();
 let imageURLs = [];
 let clipAnchorsRequest;
+const lineDragMode = $('lineDragMode');
+const cancelLineDrag = attachLineDrag(
+  body, lineDragMode, $('lineDragHint'),
+  y => reading && layout?.lineAt(y),
+  range => toggleSelection(rangesFromDOM(range), true)
+);
 
 function toast(message, undo) {
   clearTimeout(toastTimer);
@@ -79,6 +86,7 @@ async function refreshOriginalExcerpts() {
 }
 
 function renderText() {
+  cancelLineDrag();
   layout?.highlight(state.excerpts);
   updateCount();
 }
@@ -88,6 +96,10 @@ function selectionRanges() {
   if (!current || !reading || !selection?.rangeCount || selection.isCollapsed) return [];
   const range = selection.getRangeAt(0);
   if (!body.contains(range.startContainer) || !body.contains(range.endContainer)) return [];
+  return rangesFromDOM(range);
+}
+
+function rangesFromDOM(range) {
   const ranges = layout.selectedRanges(range);
   return reader === readers.objective ? ranges.flatMap(item => questionRanges(questions, item)) : ranges;
 }
@@ -165,20 +177,24 @@ function convertOriginalExcerpts(records, anchors) {
   if (converted.size !== state.convertedOriginals.length) save({...state, excerpts, convertedOriginals: [...converted]});
 }
 
-function toggleSelection(ranges = selectionRanges()) {
+function toggleSelection(ranges = selectionRanges(), wholeLines = false) {
   if (!ranges.length) return toast('请先框选正文。');
   const before = state.excerpts;
   let excerpts = before;
   let added = false;
   for (const range of ranges) {
-    const result = applyRange(excerpts, range);
+    const result = applyRange(excerpts, range, wholeLines ? {} : undefined);
     excerpts = result.excerpts;
     added ||= result.added;
+  }
+  if (wholeLines && !added) {
+    for (const range of ranges) excerpts = applyRange(excerpts, range).excerpts;
   }
   if (!save({...state, excerpts})) return;
   window.getSelection().removeAllRanges();
   renderText();
-  toast(added ? '已收录选中文字' : '已取消选中文字的摘录', () => restoreExcerpts(before));
+  const selection = wholeLines ? '整行' : '选中文字';
+  toast(added ? `已收录${selection}` : `已取消${selection}摘录`, () => restoreExcerpts(before));
 }
 
 function restoreExcerpts(excerpts) {
@@ -294,6 +310,7 @@ function rememberPosition() {
 }
 
 function showReading(on) {
+  if (!on) cancelLineDrag();
   reading = on;
   $('reading').hidden = !on;
   $('notebook').hidden = on;
@@ -302,6 +319,7 @@ function showReading(on) {
   $('order').hidden = !on;
   $('resume').hidden = !on;
   $('addBookmark').hidden = !on;
+  if (lineDragMode) lineDragMode.hidden = !on;
   $('bookTab').classList.toggle('active', on);
   $('notesTab').classList.toggle('active', !on);
   $('bookTab').setAttribute('aria-pressed', String(on));
@@ -310,6 +328,7 @@ function showReading(on) {
 
 function openDocument(id, offset, order = state.order) {
   if (!documents.has(id)) return;
+  cancelLineDrag();
   if (current && (current.id !== id || state.order !== order)) rememberPosition();
   current = documents.get(id);
   showReading(true);
