@@ -493,18 +493,13 @@ updateCollectionCount();renderCollectionHighlights();
     const cacheKey = `${essay.id}:${index}`;
     if (optionCache.has(cacheKey)) return optionCache.get(cacheKey);
     const eligible = questionPool.filter(other => other.essayId !== essay.id && other.role !== step.role && templateKey(other.frame) !== templateKey(step.frame));
-    const preferred = shuffle(eligible.filter(other => other.kind === essay.kind && other.p === step.p));
-    const other = shuffle(eligible.filter(other => other.kind !== essay.kind || other.p !== step.p));
-    const selected = [{frame: step.frame, essayId: essay.id, correct: true}];
-    const used = new Set([templateKey(step.frame)]);
-    for (const entry of [...preferred, ...other]) {
-      const normalized = templateKey(entry.frame);
-      if (used.has(normalized) || selected.some(choice => choice.essayId === entry.essayId)) continue;
-      selected.push({frame: entry.frame, essayId: entry.essayId, correct: false});
-      used.add(normalized);
-      if (selected.length === 3) break;
-    }
-    shuffle(selected);
+    const preferred = eligible.filter(other => other.kind === essay.kind && other.p === step.p);
+    const candidates = preferred.length ? preferred : eligible;
+    const distractor = candidates[Math.floor(Math.random() * candidates.length)];
+    const selected = shuffle([
+      {frame: step.frame, correct: true},
+      {frame: distractor.frame, correct: false},
+    ]);
     optionCache.set(cacheKey, selected);
     return selected;
   }
@@ -571,7 +566,7 @@ updateCollectionCount();renderCollectionHighlights();
     $('exercise-step').innerHTML = step ? `<div class="exercise-position">第 ${step.p} 段 · 第 ${step.n} 句</div>
       <h3 class="exercise-cue" id="exercise-cue" tabindex="-1">${escapeHTML(step.cue)}</h3>
       <p class="exercise-translation">${step.translation}</p>
-      <div class="exercise-options" aria-label="选择对应的英文模板">${choicesFor(essay,step,completed).map((choice,i) => `<button type="button" class="exercise-option" data-choice="${i}"><span class="choice-letter">${'ABC'[i]}</span><span lang="en">${frameMarkup(choice.frame)}</span></button>`).join('')}</div>
+      <div class="exercise-options" aria-label="二选一，选择对应的英文模板">${choicesFor(essay,step,completed).map((choice,i) => `<button type="button" class="exercise-option" data-choice="${i}"><span class="choice-letter">${'AB'[i]}</span><span lang="en">${frameMarkup(choice.frame)}</span></button>`).join('')}</div>
       <div class="exercise-feedback" id="exercise-feedback" role="status"></div>`
       : '<h3 class="exercise-complete" id="exercise-cue" tabindex="-1">本篇练习完成</h3>';
   }
